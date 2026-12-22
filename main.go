@@ -127,6 +127,10 @@ func chargersHandler(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
+		// AreaType "Close" marks a closed site; keep it in the CSV but do not serve it.
+		if record[12] == "Close" {
+			continue
+		}
 		lat, lng := parseGPS(record[6])
 		chargers = append(chargers, Charger{
 			Name:     record[0],
