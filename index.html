@@ -541,7 +541,7 @@
     <button id="toggle-soc" class="toggle-btn-soc">▶</button>
 
     <div id="markers-summary-display">
-        <h2>経由SC情報</h2>
+        <h2>経由SC情報 <span id="sc-calc-status" style="font-size: 11px; font-weight: normal; margin-left: 8px;"></span></h2>
         <table class="markers-table">
             <thead>
                 <tr>
@@ -1039,6 +1039,8 @@
                 if (type === 'start') {
                     startPoint = latlng;
                     startName = label;
+                    // 自宅発は150km、それ以外は30kmを初期値にする（手で書き換えて再計算も可）
+                    document.getElementById('gis-min-dist').value = name === '自宅' ? 150 : 30;
                     if (startMarker) map.removeLayer(startMarker);
                     startMarker = L.marker(latlng).addTo(map).bindPopup(`起点: ${label}`);
                 } else {
@@ -1163,8 +1165,26 @@
             lastGoogleRouteObject = null;
         }
 
+        // パネルに隠れないよう余白を取って、ルート全体を表示する
+        function fitWholeRoute(coords) {
+            const width = map.getSize().x;
+            const sidebarOpen = !document.getElementById('sidebar').classList.contains('minimized');
+            map.fitBounds(L.latLngBounds(coords), {
+                paddingTopLeft: [sidebarOpen && width > 700 ? 340 : 20, 60],
+                paddingBottomRight: [width > 1100 ? 530 : 20, 20]
+            });
+        }
+
+        let scRunId = 0; // 再計算したら、前回のSC計算は打ち切る
+
+        function setScStatus(text) {
+            document.getElementById('sc-calc-status').textContent = text;
+        }
+
         function calculateRoute() {
             try {
+                scRunId++;
+                setScStatus('ルート計算中…');
                 clearRouteLayers();
                 const engine = getSelectedEngine();
                 screenLog(`Selected routing engine: ${engine}`);
@@ -1192,7 +1212,8 @@
                 },
                 createMarker: function() { return null; },
                 addWaypoints: false,
-                routeWhileDragging: false
+                routeWhileDragging: false,
+                fitSelectedRoutes: false
             }).on('routesfound', function(e) {
                 screenLog("Leaflet Routing Machine triggered [routesfound] successfully!");
                 const route = e.routes[0];
@@ -1203,6 +1224,8 @@
                 baseTotalDistanceKm = route.summary.totalDistance / 1000;
                 screenLog(`Route calculated: Total Distance = ${baseTotalDistanceKm} km, Total Time = ${route.summary.totalTime} seconds.`);
                 
+                fitWholeRoute(route.coordinates);
+
                 runBackendSimulation(route).then(() => {
                     runGISFilter(route);
                 });
@@ -1253,8 +1276,7 @@
 
                     googlePolylineLayer = L.polyline(leafCoords, { color: 'blue', opacity: 0.6, weight: 6 }).addTo(map);
                     
-                    const bounds = L.latLngBounds(leafCoords);
-                    map.fitBounds(bounds);
+                    fitWholeRoute(leafCoords);
 
                     const simulatedRouteObject = {
                         coordinates: leafCoords,
@@ -1628,14 +1650,16 @@
             const tbody = document.getElementById('markers-summary-tbody');
             tbody.innerHTML = '';
             
-            if (chargers.length === 0) {
-                document.getElementById('markers-summary-display').style.display = 'none';
-                document.getElementById('toggle-markers').style.display = 'none';
-                return;
-            }
+            const runId = ++scRunId;
 
             document.getElementById('markers-summary-display').style.display = 'block';
             document.getElementById('toggle-markers').style.display = 'block';
+
+            if (chargers.length === 0) {
+                setScStatus('条件に合うSCはありません');
+                return;
+            }
+            setScStatus(`計算中… 0/${chargers.length}`);
 
             const speed = parseFloat(document.getElementById('target-speed').value);
             const depTimeStr = document.getElementById('dep-time').value;
@@ -1649,6 +1673,7 @@
             const resultsList = [];
 
             for (let i = 0; i < chargers.length; i++) {
+                if (runId !== scRunId) return;
                 const sc = chargers[i];
                 const targetLatLng = L.latLng(parseFloat(sc.lat), parseFloat(sc.lng));
 
@@ -1788,7 +1813,9 @@
                             } else {
                                 screenLog(`Google sub-routing failure for SC [${sc.name}]: ` + status, true);
                             }
+                            if (runId !== scRunId) { resolveRoute(); return; }
                             completedCount++;
+                            setScStatus(`計算中… ${completedCount}/${chargers.length}`);
                             screenLog(`SC calculation progress: (${completedCount}/${chargers.length}) concluded.`);
                             resultsList.sort((a, b) => a.arrivalTimeMs - b.arrivalTimeMs);
 
@@ -1929,7 +1956,9 @@
                             screenLog(`OSRM native fetch failure for SC [${sc.name}]: ` + err.message, true);
                         })
                         .finally(() => {
+                            if (runId !== scRunId) { resolveRoute(); return; }
                             completedCount++;
+                            setScStatus(`計算中… ${completedCount}/${chargers.length}`);
                             screenLog(`SC calculation progress: (${completedCount}/${chargers.length}) concluded.`);
                             resultsList.sort((a, b) => a.arrivalTimeMs - b.arrivalTimeMs);
 
@@ -1957,6 +1986,9 @@
                 
                 await sleep(60); 
             }
+            if (runId !== scRunId) return;
+            const failed = chargers.length - resultsList.length;
+            setScStatus(`✅ 計算完了 ${resultsList.length}件` + (failed ? `（${failed}件は取得失敗）` : ''));
             screenLog(`Throttled sequential calculations successfully finalized for all ${chargers.length} elements.`);
         }
 
